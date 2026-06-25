@@ -1,6 +1,6 @@
 /* sw.js — service worker for offline use.
    Bump CACHE on any asset change so phones pick up the new version. */
-const CACHE = '531-v6';
+const CACHE = '531-v7';
 const ASSETS = [
   '.',
   'index.html',

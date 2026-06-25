@@ -233,8 +233,10 @@ h1, h2 { margin: 0; }
 /* ---------- tab bar ---------- */
 .tabbar {
   flex: 0 0 auto;
-  height: calc(var(--tabbar-h) + var(--safe-b));
-  padding-bottom: var(--safe-b);
+  /* content-sized: small padding, then the home-indicator safe area.
+     Icons sit just above the home indicator instead of floating in a tall box.
+     Cap the inset so the bar can't balloon if the device reports a large value. */
+  padding: 8px 0 calc(8px + min(var(--safe-b), 40px));
   display: grid; grid-template-columns: repeat(3, 1fr);
   background: var(--bg);
   border-top: 1px solid var(--border);
