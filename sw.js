@@ -1,6 +1,8 @@
 /* sw.js — service worker for offline use.
-   Bump CACHE on any asset change so phones pick up the new version. */
-const CACHE = '531-v7';
+   Stale-while-revalidate: serves the cached copy instantly (works offline) and
+   refreshes it from the network in the background, so an online launch picks up
+   the latest version for next time. Bump CACHE on any asset change. */
+const CACHE = '531-v8';
 const ASSETS = [
   '.',
   'index.html',
@@ -30,16 +32,18 @@ self.addEventListener('activate', function (e) {
 self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
   e.respondWith(
-    caches.match(e.request).then(function (hit) {
-      if (hit) return hit;
-      return fetch(e.request).then(function (res) {
-        // runtime-cache same-origin successful responses
-        if (res && res.ok && new URL(e.request.url).origin === self.location.origin) {
-          const copy = res.clone();
-          caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
-        }
-        return res;
-      }).catch(function () { return caches.match('index.html'); });
+    caches.open(CACHE).then(function (cache) {
+      return cache.match(e.request).then(function (cached) {
+        // kick off a background refresh of the cache
+        var network = fetch(e.request).then(function (res) {
+          if (res && res.ok && new URL(e.request.url).origin === self.location.origin) {
+            cache.put(e.request, res.clone());
+          }
+          return res;
+        }).catch(function () { return cached || cache.match('index.html'); });
+        // serve cache immediately if we have it, else wait for the network
+        return cached || network;
+      });
     })
   );
 });

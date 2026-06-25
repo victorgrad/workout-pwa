@@ -3,6 +3,7 @@
 (function () {
   'use strict';
 
+  const APP_VERSION = 'v8';
   const fmt = PROGRAM.fmt;
   const root = function () { return document.getElementById('app'); };
 
@@ -471,6 +472,7 @@
       '<label class="field"><span>Round to (kg)</span><input type="number" step="0.5" inputmode="decimal" value="' + cfg.rounding + '" data-field="round"></label>' +
       '</div>' +
       '<div class="cycle-actions"><button class="btn btn-ghost danger" data-action="reset-all">Reset everything to defaults</button></div>' +
+      '<div class="version-tag">5/3/1 · build ' + APP_VERSION + '</div>' +
       '</section>';
   }
 
