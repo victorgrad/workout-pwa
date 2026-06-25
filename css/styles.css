@@ -19,7 +19,7 @@
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; padding: 0; height: 100%; width: 100%; }
+html, body { margin: 0; padding: 0; height: 100vh; width: 100%; }
 /* Paint the whole canvas (incl. the status-bar and home-indicator safe areas)
    the page colour so no strip of bare background shows at the screen edges. */
 html { background: var(--bg); }
