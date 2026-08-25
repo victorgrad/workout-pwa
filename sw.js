@@ -2,7 +2,7 @@
    Stale-while-revalidate: serves the cached copy instantly (works offline) and
    refreshes it from the network in the background, so an online launch picks up
    the latest version for next time. Bump CACHE on any asset change. */
-const CACHE = '531-v8';
+const CACHE = '531-v9';
 const ASSETS = [
   '.',
   'index.html',

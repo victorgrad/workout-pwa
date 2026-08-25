@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = 'v8';
+  const APP_VERSION = 'v9';
   const fmt = PROGRAM.fmt;
   const root = function () { return document.getElementById('app'); };
 
@@ -13,6 +13,8 @@
     editLift: 'squat',     // selected lift in assistance editor
     editWeek: 1,           // selected week in assistance editor
     runner: null,          // live session runner state (see startSession)
+    showImport: false,     // backup panel: import textarea visible
+    backupMsg: null,       // backup panel: transient status message
   };
 
   // ---------- small helpers ----------
@@ -68,7 +70,7 @@
       grid += '<div class="week-block"><div class="week-head">Week ' + w +
         ' <span class="muted">· ' + esc(label) + '</span></div><div class="session-row">' +
         ws.map(function (s) {
-          return '<button class="session-card' + (s.done ? ' done' : '') +
+          return '<button class="session-card lift-' + s.lift + (s.done ? ' done' : '') +
             (s.id === next.id ? ' next' : '') +
             '" data-action="open-session" data-week="' + s.week + '" data-lift="' + s.lift + '">' +
             '<span class="sc-lift">' + esc(PROGRAM.liftByKey(s.lift).short) + '</span>' +
@@ -78,17 +80,31 @@
     });
 
     const nextLift = PROGRAM.liftByKey(next.lift);
+    const doneCount = sessions.filter(function (s) { return s.done; }).length;
     return '' +
       '<header class="app-header"><h1>5/3/1</h1>' +
       '<div class="cycle-pill">Cycle ' + cfg.currentCycle + '</div></header>' +
-      '<section class="hero">' +
+      '<section class="hero lift-' + next.lift + '">' +
+      '<div class="hero-row"><div class="hero-main">' +
       '<div class="hero-label">Next session</div>' +
       '<div class="hero-title">' + esc(nextLift.name) + '</div>' +
       '<div class="hero-sub">Week ' + next.week + ' · ' + esc(next.weekLabel) + '</div>' +
+      '</div>' + cycleRing(doneCount, sessions.length) + '</div>' +
       '<button class="btn btn-primary btn-block" data-action="open-session" data-week="' +
       next.week + '" data-lift="' + next.lift + '">Start workout</button>' +
       '</section>' +
       '<section class="panel"><div class="panel-title">This cycle</div>' + grid + '</section>';
+  }
+
+  // completion ring shown on the hero ("9/16 sessions this cycle")
+  function cycleRing(done, total) {
+    const r = 26, c = 2 * Math.PI * r;
+    const frac = total ? done / total : 0;
+    return '<div class="cycle-ring"><svg viewBox="0 0 64 64">' +
+      '<circle cx="32" cy="32" r="' + r + '" fill="none" stroke="var(--surface-2)" stroke-width="6"/>' +
+      '<circle cx="32" cy="32" r="' + r + '" fill="none" stroke="var(--done)" stroke-width="6" stroke-linecap="round"' +
+      ' stroke-dasharray="' + (frac * c).toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 32 32)"/>' +
+      '</svg><div class="cr-text">' + done + '<span>/' + total + '</span></div></div>';
   }
 
   // ====================================================================
@@ -100,7 +116,7 @@
       session: session,
       exIndex: 0,
       setIndex: 0,
-      phase: 'ready',        // 'ready' (Begin) | 'active' (set shown) | 'complete'
+      phase: 'overview',     // 'overview' (preview) | 'ready' (Begin) | 'active' (set shown) | 'complete'
       doneSets: {},          // exIndex -> count of completed sets
       amrapReps: null,       // logged reps on the main AMRAP set
       timer: null,           // { startTime } — counts up from 0
@@ -138,6 +154,13 @@
       r.amrapReps = isNaN(reps) ? set.targetReps : reps;
     }
 
+    // remember the weight used on RPE-based assistance ("last time" hint)
+    const wlog = document.getElementById('wlog-input');
+    if (wlog && wlog.value !== '') {
+      const wv = parseFloat(wlog.value);
+      if (!isNaN(wv) && wv > 0) Store.logAssistWeight(ex.name, wv);
+    }
+
     r.doneSets[r.exIndex] = (r.doneSets[r.exIndex] || 0) + 1;
     startTimer();
 
@@ -156,6 +179,7 @@
     const r = App.runner;
     if (r.phase === 'complete') { r.phase = 'ready'; render(); return; }
     if (r.exIndex > 0) { r.exIndex -= 1; r.setIndex = 0; r.phase = 'ready'; render(); }
+    else { r.setIndex = 0; r.phase = 'overview'; render(); } // back to the preview
   }
 
   function nextExercise() {
@@ -182,6 +206,7 @@
 
   function renderRunner() {
     const r = App.runner;
+    if (r.phase === 'overview') { renderOverview(); return; }
     if (r.phase === 'complete') { renderComplete(); return; }
 
     const ex = curExercise();
@@ -210,23 +235,29 @@
     let card;
     if (r.phase === 'ready') {
       const first = ex.sets[0];
+      const lastW = ex.kind === 'assistance' && first.weight == null ? Store.lastAssistWeight(ex.name) : null;
+      const lastDate = lastW ? new Date(lastW.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
       card =
         '<div class="ex-kind">' + (ex.kind === 'main' ? 'Main lift' : 'Assistance') +
         ' · ' + exNum + ' of ' + exTotal + '</div>' +
         '<div class="ex-name big">' + esc(ex.name) + '</div>' +
         '<div class="ex-meta">' + total + ' set' + (total > 1 ? 's' : '') +
-        ' · first: ' + esc(setLine(first)) + '</div>';
+        ' · first: ' + esc(setLine(first)) + '</div>' +
+        (lastW ? '<div class="ex-meta last-time">last time: ' + fmt(lastW.weight) + ' kg · ' + esc(lastDate) + '</div>' : '');
     } else {
       const set = curSet();
       const weightStr = set.weight != null ? fmt(set.weight) + '<span class="unit">kg</span>' :
-        '<span class="bw">' + esc(set.loadLabel || 'bodyweight') + '</span>';
+        (set.rpe != null ? '<span class="rpe">RPE ' + esc(set.rpe) + '</span>' :
+          '<span class="bw">' + esc(set.loadLabel || '—') + '</span>');
       card =
         '<div class="ex-kind">' + esc(ex.name) + ' · ' + (ex.kind === 'main' ? 'Main lift' : 'Assistance') + '</div>' +
         '<div class="set-counter">Set ' + (r.setIndex + 1) + ' of ' + total + '</div>' +
         '<div class="set-weight">' + weightStr + '</div>' +
+        plateSvg(set.weight) +
         '<div class="set-reps">' + esc(repLine(set)) + '</div>' +
         (set.loadLabel && set.weight != null ? '<div class="set-load">' + esc(set.loadLabel) + '</div>' : '') +
         (set.note ? '<div class="set-note">' + esc(set.note) + '</div>' : '') +
+        weightLogBox(ex, set) +
         amrapStepper(set) +
         setStrip(ex, r);
     }
@@ -245,7 +276,7 @@
 
     const nav =
       '<div class="runner-nav">' +
-      '<button class="btn btn-ghost" data-action="prev-ex"' + (r.exIndex === 0 && r.phase !== 'active' ? ' disabled' : '') + '>' +
+      '<button class="btn btn-ghost" data-action="prev-ex">' +
       iconPrev() + ' Prev</button>' +
       '<button class="btn btn-ghost" data-action="next-ex">' +
       (isLastExercise() ? 'Finish' : 'Next') + ' ' + iconNext() + '</button>' +
@@ -273,11 +304,105 @@
 
   function setLine(set) {
     if (set.weight != null) return fmt(set.weight) + 'kg × ' + set.reps;
+    if (set.rpe != null) return set.reps + ' @ RPE ' + set.rpe;
     return set.reps + (set.note ? ' (' + set.note + ')' : '');
   }
   function repLine(set) {
     if (set.amrap) return set.reps + ' reps (as many as possible)';
     return set.reps + ' reps';
+  }
+
+  // per-side plate breakdown as text ("20×3 · 2.5 per side") — used in the overview
+  function plateLine(weight) {
+    const cfg = Store.getConfig();
+    const br = PROGRAM.plateBreakdown(weight, cfg.barWeight, cfg.plates);
+    if (!br) return '';
+    if (!br.list.length) return '<div class="plate-strip">empty bar</div>';
+    const parts = br.list.map(function (x) { return x.count > 1 ? fmt(x.plate) + '×' + x.count : fmt(x.plate); });
+    let s = parts.join(' · ');
+    if (br.rem > 0.01) s += ' (+' + fmt(br.rem) + ')';
+    return '<div class="plate-strip">' + s + ' <span>per side</span></div>';
+  }
+
+  // ---------- barbell render (one loaded side, drawn as inline SVG) ----------
+  // competition plate colours, tuned for the dark background
+  const PLATE_STYLE = {
+    '25':   { c1: '#e26060', c2: '#9e3030', h: 92, w: 18 },
+    '20':   { c1: '#5b8def', c2: '#2c55ad', h: 92, w: 18 },
+    '15':   { c1: '#ecc44f', c2: '#a8842a', h: 80, w: 15 },
+    '10':   { c1: '#57c47a', c2: '#2b8a4a', h: 66, w: 13 },
+    '5':    { c1: '#eef2f8', c2: '#a9b4c4', h: 52, w: 11 },
+    '2.5':  { c1: '#d98a8a', c2: '#a05050', h: 42, w: 10 },
+    '1.25': { c1: '#c2ccda', c2: '#8794a6', h: 34, w: 8 },
+  };
+
+  function plateDefs() {
+    // cylindrical shading: dark top edge, bright highlight band, falling to dark
+    let d = '<linearGradient id="plgbar" x1="0" y1="0" x2="0" y2="1">' +
+      '<stop offset="0" stop-color="#7e8794"/><stop offset="0.22" stop-color="#dfe6ee"/>' +
+      '<stop offset="0.5" stop-color="#a6b0be"/><stop offset="1" stop-color="#5f6874"/></linearGradient>';
+    Object.keys(PLATE_STYLE).forEach(function (k) {
+      const st = PLATE_STYLE[k];
+      d += '<linearGradient id="plg' + Math.round(parseFloat(k) * 100) + '" x1="0" y1="0" x2="0" y2="1">' +
+        '<stop offset="0" stop-color="' + st.c2 + '"/><stop offset="0.22" stop-color="' + st.c1 + '"/>' +
+        '<stop offset="1" stop-color="' + st.c2 + '"/></linearGradient>';
+    });
+    return '<defs>' + d + '</defs>';
+  }
+
+  function plateSvg(weight) {
+    const cfg = Store.getConfig();
+    const br = PROGRAM.plateBreakdown(weight, cfg.barWeight, cfg.plates);
+    if (!br) return '';
+    if (!br.list.length) return '<div class="plate-strip">empty bar</div>';
+
+    const LABELS = 30, MAXH = 92;
+    const midY = LABELS + MAXH / 2;
+    let x = 29, rects = '', labels = ''; // plates butt up against the collar
+    const rowEnd = [-Infinity, -Infinity]; // rightmost label edge per row
+    br.list.forEach(function (g) {
+      const st = PLATE_STYLE[String(g.plate)] || PLATE_STYLE['1.25'];
+      const gx = x;
+      for (let i = 0; i < g.count; i++) {
+        // plates touch (no gap); the dark stroke keeps them distinguishable
+        rects += '<rect x="' + x + '" y="' + (midY - st.h / 2) + '" width="' + st.w + '" height="' + st.h +
+          '" rx="3" fill="url(#plg' + Math.round(g.plate * 100) + ')" stroke="rgba(0,0,0,.4)"/>';
+        x += st.w;
+      }
+      // one label per plate group; stay on the top row, drop to the second
+      // only when this label would collide with the previous one there
+      const cx = gx + (x - gx) / 2;
+      const txt = fmt(g.plate) + (g.count > 1 ? '×' + g.count : '');
+      const halfW = txt.length * 3.2 + 1; // rough text half-width at font-size 12
+      let row = (cx - halfW >= rowEnd[0] + 6) ? 0 : 1;
+      if (row === 1 && cx - halfW < rowEnd[1] + 6) row = rowEnd[1] < rowEnd[0] ? 1 : 0; // both busy -> roomier row
+      rowEnd[row] = cx + halfW;
+      labels += '<text x="' + cx + '" y="' + (12 + row * 13) +
+        '" text-anchor="middle" font-size="12" font-weight="700" fill="var(--muted)">' + txt + '</text>';
+    });
+    let remTxt = '';
+    if (br.rem > 0.01) remTxt = '<text x="' + (x + 6) + '" y="' + (midY + 4) +
+      '" font-size="11" fill="var(--muted)">+' + fmt(br.rem) + '</text>';
+    const W = x + 30, H = LABELS + MAXH + 4;
+    // bar anatomy (all square-ended): thin shaft, collar/shoulder, thicker sleeve under the plates
+    const bar =
+      '<rect x="0" y="' + (midY - 4) + '" width="20" height="8" fill="url(#plgbar)"/>' +
+      '<rect x="29" y="' + (midY - 7) + '" width="' + (W - 29) + '" height="14" fill="url(#plgbar)"/>' +
+      '<rect x="20" y="' + (midY - 14) + '" width="9" height="28" fill="url(#plgbar)"/>';
+    // rendered ~1.3x the drawing units for presence; max-width caps it on small screens
+    return '<div class="plate-fig"><svg width="' + Math.round(W * 1.3) + '" height="' + Math.round(H * 1.3) +
+      '" viewBox="0 0 ' + W + ' ' + H + '">' +
+      plateDefs() + bar + rects + labels + remTxt +
+      '</svg><div class="plate-cap">per side</div></div>';
+  }
+
+  // optional "weight used" input on RPE-based assistance, prefilled from last time
+  function weightLogBox(ex, set) {
+    if (ex.kind !== 'assistance' || set.weight != null) return '';
+    const last = Store.lastAssistWeight(ex.name);
+    return '<div class="wlog"><label for="wlog-input">Weight used</label>' +
+      '<input id="wlog-input" type="number" step="0.5" min="0" inputmode="decimal" placeholder="—" value="' +
+      (last ? fmt(last.weight) : '') + '"><span>kg</span></div>';
   }
 
   function amrapStepper(set) {
@@ -300,16 +425,66 @@
     if (inc) inc.onclick = function () { input.value = (parseInt(input.value, 10) || 0) + 1; };
   }
 
+  // pre-workout preview: exercise list + the main lift's top-set weight
+  function renderOverview() {
+    const r = App.runner;
+    const session = r.session;
+    const main = session.exercises[0];
+    const topSet = main.sets[main.sets.length - 1];
+    const work = main.sets.filter(function (s) { return s.kind !== 'warmup'; });
+
+    const top =
+      '<div class="runner-top">' +
+      '<button class="icon-btn" data-action="exit-runner" aria-label="Close">' + iconClose() + '</button>' +
+      '<div class="runner-title"><div class="rt-main">' + esc(session.liftName) +
+      '</div><div class="rt-sub">Week ' + session.week + ' · ' + esc(session.weekLabel) + '</div></div>' +
+      '<span style="width:44px"></span></div>';
+
+    const topCard =
+      '<div class="ov-top">' +
+      '<div class="ov-top-label">' + (topSet.amrap ? 'Top set · AMRAP' : 'Top set') + '</div>' +
+      '<div class="ov-top-val">' + fmt(topSet.weight) + '<span class="unit">kg</span> × ' + esc(topSet.reps) + '</div>' +
+      '<div class="ov-top-sub">' + work.map(function (s) { return fmt(s.weight) + '×' + s.reps; }).join(' · ') + '</div>' +
+      plateLine(topSet.weight) +
+      '</div>';
+
+    const rows = session.exercises.map(function (ex, i) {
+      let detail;
+      if (ex.kind === 'main') {
+        detail = work.length + ' work sets + warm-up';
+      } else {
+        const s0 = ex.sets[0];
+        detail = ex.sets.length + ' × ' + esc(s0.reps);
+        if (s0.weight != null) detail += ' · ' + fmt(s0.weight) + ' kg';
+        else if (s0.rpe != null) detail += ' · RPE ' + esc(s0.rpe);
+        const lastW = s0.weight == null ? Store.lastAssistWeight(ex.name) : null;
+        if (lastW) detail += ' · last ' + fmt(lastW.weight) + ' kg';
+        if (ex.note) detail += ' · ' + esc(ex.note);
+      }
+      return '<div class="ov-row"><span class="ov-num">' + (i + 1) + '</span>' +
+        '<div class="ov-info"><div class="ov-name">' + esc(ex.name) + '</div>' +
+        '<div class="ov-detail">' + detail + '</div></div></div>';
+    }).join('');
+
+    root().innerHTML =
+      '<div class="runner">' + top +
+      '<div class="ov-body">' + topCard +
+      '<div class="ov-list">' + rows + '</div></div>' +
+      '<div class="runner-actions">' +
+      '<button class="btn btn-begin btn-block" data-action="start-overview">Start session</button>' +
+      '</div></div>';
+  }
+
   function renderComplete() {
     const r = App.runner;
     const session = r.session;
     const main = session.exercises[0];
     const topSet = main.sets[main.sets.length - 1];
-    let amrapHtml = '';
+    let amrapHtml = '', pr = false;
     if (topSet.amrap && r.amrapReps != null) {
       const e = PROGRAM.e1rm(topSet.weight, r.amrapReps);
       const best = Store.bestE1RM(session.lift).value;
-      const pr = e >= best && e > 0;
+      pr = e >= best && e > 0;
       amrapHtml =
         '<div class="result-card">' +
         '<div class="rc-row"><span>Top set</span><b>' + fmt(topSet.weight) + ' kg × ' + r.amrapReps + '</b></div>' +
@@ -317,14 +492,27 @@
         (pr ? ' <span class="pr-badge">PR</span>' : '') + '</b></div>' +
         '</div>';
     }
+    // one-shot confetti burst when the session set a new e1RM record
+    let confetti = '';
+    if (pr) {
+      const colors = ['var(--lift-squat)', 'var(--lift-bench)', 'var(--lift-deadlift)', 'var(--lift-ohp)', 'var(--begin)'];
+      for (let i = 0; i < 26; i++) {
+        const ang = Math.random() * 2 * Math.PI;
+        const dist = 90 + Math.random() * 140;
+        confetti += '<i style="--dx:' + Math.round(Math.cos(ang) * dist) + 'px;--dy:' +
+          Math.round(Math.sin(ang) * dist - 50) + 'px;--rot:' + Math.round(Math.random() * 540 - 270) +
+          'deg;--cdelay:' + (Math.random() * 0.25).toFixed(2) + 's;background:' + colors[i % colors.length] + '"></i>';
+      }
+      confetti = '<div class="confetti">' + confetti + '</div>';
+    }
     root().innerHTML =
-      '<div class="runner">' +
+      '<div class="runner">' + confetti +
       '<div class="runner-top"><button class="icon-btn" data-action="exit-runner">' + iconClose() + '</button>' +
       '<div class="runner-title"><div class="rt-main">Session complete</div>' +
       '<div class="rt-sub">' + esc(session.liftName) + ' · Week ' + session.week + '</div></div><span style="width:44px"></span></div>' +
       '<div class="complete-body">' +
       '<div class="complete-check">' + iconCheck() + '</div>' +
-      '<h2>Nice work</h2>' + amrapHtml +
+      '<h2>' + (pr ? 'New record!' : 'Nice work') + '</h2>' + amrapHtml +
       '<label class="field"><span>Session notes (optional)</span>' +
       '<textarea id="session-notes" rows="2" placeholder="How did it feel?"></textarea></label>' +
       '<button class="btn btn-primary btn-block" data-action="finish-session">Save &amp; finish</button>' +
@@ -413,7 +601,65 @@
       liftTabs() + weekTabs() + assistanceEditor() +
       '</section>' +
 
+      backupPanel() +
       settingsPanel();
+  }
+
+  // ---------- backup (export / import) ----------
+  function backupPanel() {
+    return '<section class="panel"><div class="panel-title">Backup</div>' +
+      '<p class="panel-note">All data lives only on this phone. Export a copy before clearing Safari website data — that wipes your history.</p>' +
+      '<div class="backup-actions">' +
+      '<button class="btn btn-ghost" data-action="export-data">Export</button>' +
+      '<button class="btn btn-ghost" data-action="import-toggle">Import</button>' +
+      '</div>' +
+      (App.showImport ?
+        '<div class="import-box"><textarea id="import-text" rows="4" placeholder="Paste an exported backup here"></textarea>' +
+        '<button class="btn btn-primary btn-block" data-action="import-data">Restore backup</button></div>' : '') +
+      (App.backupMsg ? '<div class="backup-msg">' + esc(App.backupMsg) + '</div>' : '') +
+      '</section>';
+  }
+
+  function flashBackupMsg(msg) {
+    App.backupMsg = msg;
+    if (App.tab === 'edit' && !App.runner) render();
+    setTimeout(function () {
+      if (App.backupMsg === msg) {
+        App.backupMsg = null;
+        if (App.tab === 'edit' && !App.runner) render();
+      }
+    }, 3000);
+  }
+
+  function exportData() {
+    const json = Store.exportJSON();
+    // iOS share sheet first (save to Files/Notes); clipboard as fallback
+    if (navigator.share) {
+      navigator.share({ title: '5/3/1 backup', text: json })
+        .then(function () { flashBackupMsg('Backup shared'); })
+        .catch(function () { copyExport(json); });
+    } else copyExport(json);
+  }
+  function copyExport(json) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(json).then(
+        function () { flashBackupMsg('Backup copied to clipboard'); },
+        function () { flashBackupMsg('Could not copy — try again'); });
+    } else flashBackupMsg('Copy not available in this browser');
+  }
+
+  function importData() {
+    const ta = document.getElementById('import-text');
+    const raw = ta ? ta.value.trim() : '';
+    if (!raw) { flashBackupMsg('Paste a backup first'); return; }
+    if (!window.confirm('Replace ALL current data (maxes, history, progress) with this backup?')) return;
+    try {
+      Store.importJSON(raw);
+      App.showImport = false;
+      flashBackupMsg('Backup restored');
+    } catch (e) {
+      flashBackupMsg('Invalid backup data');
+    }
   }
 
   function liftTabs() {
@@ -445,6 +691,7 @@
         '<div class="ar-line2">' +
         '<label class="ar-f"><span>Sets</span><input type="number" min="1" inputmode="numeric" value="' + (e.sets || 1) + '" data-field="a-sets" data-idx="' + i + '"></label>' +
         '<label class="ar-f"><span>Reps</span><input type="text" value="' + esc(e.reps || '') + '" data-field="a-reps" data-idx="' + i + '"></label>' +
+        '<label class="ar-f"><span>RPE</span><input type="text" inputmode="decimal" value="' + esc(e.rpe != null ? e.rpe : '') + '" placeholder="—" data-field="a-rpe" data-idx="' + i + '"></label>' +
         '<label class="ar-f"><span>% of TM</span><input type="number" step="5" inputmode="numeric" value="' + (e.pct != null ? Math.round(e.pct * 100) : '') + '" placeholder="—" data-field="a-pct" data-idx="' + i + '"></label>' +
         '<label class="ar-f ar-pctof"><span>% lift</span>' + pctOfSelect(e.pctOf, i) + '</label>' +
         '</div>' +
@@ -471,6 +718,12 @@
       '<label class="field"><span>Empty bar (kg)</span><input type="number" step="0.5" inputmode="decimal" value="' + cfg.barWeight + '" data-field="bar"></label>' +
       '<label class="field"><span>Round to (kg)</span><input type="number" step="0.5" inputmode="decimal" value="' + cfg.rounding + '" data-field="round"></label>' +
       '</div>' +
+      '<div class="plate-picker"><div class="pp-label">Plates available (kg, per side)</div>' +
+      '<div class="pp-grid">' + PROGRAM.PLATES.map(function (p) {
+        const on = (cfg.plates || []).indexOf(p) !== -1;
+        return '<label class="pp-item' + (on ? ' on' : '') + '"><input type="checkbox"' + (on ? ' checked' : '') +
+          ' data-field="plate" data-plate="' + p + '">' + fmt(p) + '</label>';
+      }).join('') + '</div></div>' +
       '<div class="cycle-actions"><button class="btn btn-ghost danger" data-action="reset-all">Reset everything to defaults</button></div>' +
       '<div class="version-tag">5/3/1 · build ' + APP_VERSION + '</div>' +
       '</section>';
@@ -484,7 +737,7 @@
     const bests = cfg.liftOrder.map(function (k) {
       const b = Store.bestE1RM(k);
       const lift = PROGRAM.liftByKey(k);
-      return '<div class="best-card"><div class="bc-lift">' + esc(lift.short) + '</div>' +
+      return '<div class="best-card lift-' + k + '"><div class="bc-lift">' + esc(lift.short) + '</div>' +
         '<div class="bc-val">' + (b.value ? fmt(b.value) : '—') + '<span class="unit">kg</span></div>' +
         '<div class="bc-lbl">best e1RM</div></div>';
     }).join('');
@@ -498,7 +751,7 @@
         const d = new Date(h.date);
         const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
         const amrap = h.amrap ? (fmt(h.amrap.weight) + 'kg × ' + h.amrap.reps + ' · e1RM ' + fmt(h.amrap.e1rm)) : '—';
-        return '<div class="hist-row">' +
+        return '<div class="hist-row lift-' + h.lift + '">' +
           '<div class="hr-date">' + esc(date) + '</div>' +
           '<div class="hr-main"><b>' + esc(h.liftName) + '</b> <span class="muted">C' + h.cycle + ' · W' + h.week + ' ' + esc(h.weekLabel) + '</span>' +
           (h.notes ? '<div class="hr-notes">' + esc(h.notes) + '</div>' : '') + '</div>' +
@@ -510,7 +763,69 @@
     return '<header class="app-header"><h1>Progress</h1></header>' +
       '<section class="panel"><div class="panel-title">Best estimated 1RM</div>' +
       '<div class="best-grid">' + bests + '</div></section>' +
+      '<section class="panel"><div class="panel-title">e1RM trend</div>' + e1rmChart() + '</section>' +
       '<section class="panel"><div class="panel-title">History</div>' + histHtml + '</section>';
+  }
+
+  // hand-rolled SVG line chart: e1RM over time, one line per lift (lift colours)
+  function e1rmChart() {
+    const hist = Store.getState().history;
+    const series = [];
+    Store.getConfig().liftOrder.forEach(function (k) {
+      const pts = hist.filter(function (h) { return h.lift === k && h.amrap && h.amrap.e1rm > 0; })
+        .map(function (h) { return { t: new Date(h.date).getTime(), v: h.amrap.e1rm }; })
+        .sort(function (a, b) { return a.t - b.t; });
+      if (pts.length) series.push({ lift: k, pts: pts });
+    });
+    if (!series.length) return '<p class="muted">Log AMRAP top sets to see your e1RM trend here.</p>';
+
+    let t0 = Infinity, t1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    series.forEach(function (s) { s.pts.forEach(function (p) {
+      t0 = Math.min(t0, p.t); t1 = Math.max(t1, p.t);
+      v0 = Math.min(v0, p.v); v1 = Math.max(v1, p.v);
+    }); });
+    if (t1 === t0) t1 = t0 + 1;
+    const span = Math.max(v1 - v0, 10);
+    v0 -= span * 0.1; v1 += span * 0.1;
+
+    const W = 320, H = 150, L = 34, R = 8, T = 8, B = 18;
+    const px = function (t) { return L + (t - t0) / (t1 - t0) * (W - L - R); };
+    const py = function (v) { return T + (1 - (v - v0) / (v1 - v0)) * (H - T - B); };
+
+    let grid = '';
+    for (let i = 0; i <= 2; i++) {
+      const v = v0 + (v1 - v0) * (i / 2);
+      const y = py(v);
+      grid += '<line x1="' + L + '" y1="' + y.toFixed(1) + '" x2="' + (W - R) + '" y2="' + y.toFixed(1) +
+        '" stroke="var(--border)" stroke-width="1"/>' +
+        '<text x="' + (L - 6) + '" y="' + (y + 3).toFixed(1) +
+        '" text-anchor="end" font-size="9" fill="var(--muted)">' + Math.round(v) + '</text>';
+    }
+
+    let lines = '';
+    series.forEach(function (s) {
+      const col = 'var(--lift-' + s.lift + ')';
+      if (s.pts.length > 1) {
+        const d = s.pts.map(function (p, i) {
+          return (i ? 'L' : 'M') + px(p.t).toFixed(1) + ' ' + py(p.v).toFixed(1);
+        }).join(' ');
+        lines += '<path d="' + d + '" fill="none" stroke="' + col +
+          '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+      }
+      s.pts.forEach(function (p) {
+        lines += '<circle cx="' + px(p.t).toFixed(1) + '" cy="' + py(p.v).toFixed(1) + '" r="3" fill="' + col + '"/>';
+      });
+    });
+
+    const dts = function (t) { return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+    const xlab = '<text x="' + L + '" y="' + (H - 4) + '" font-size="9" fill="var(--muted)">' + esc(dts(t0)) + '</text>' +
+      '<text x="' + (W - R) + '" y="' + (H - 4) + '" text-anchor="end" font-size="9" fill="var(--muted)">' + esc(dts(t1)) + '</text>';
+
+    const legend = '<div class="chart-legend">' + series.map(function (s) {
+      return '<span class="cl-item lift-' + s.lift + '"><i></i>' + esc(PROGRAM.liftByKey(s.lift).short) + '</span>';
+    }).join('') + '</div>';
+
+    return '<div class="chart-wrap"><svg viewBox="0 0 ' + W + ' ' + H + '">' + grid + lines + xlab + '</svg></div>' + legend;
   }
 
   // ====================================================================
@@ -526,6 +841,7 @@
       case 'open-session': startSession(parseInt(d.week, 10), d.lift); break;
       case 'exit-runner': exitRunner(); break;
       case 'begin': beginExercise(); break;
+      case 'start-overview': App.runner.phase = 'ready'; render(); break;
       case 'set-done': setDone(); break;
       case 'prev-ex': prevExercise(); break;
       case 'next-ex': nextExercise(); break;
@@ -540,6 +856,9 @@
       case 'a-down': assistMove(parseInt(d.idx, 10), 1); break;
       case 'start-next-cycle': confirmNextCycle(); break;
       case 'reset-all': confirmResetAll(); break;
+      case 'export-data': exportData(); break;
+      case 'import-toggle': App.showImport = !App.showImport; render(); break;
+      case 'import-data': importData(); break;
     }
   }
 
@@ -556,9 +875,20 @@
       case 'inc': cfg.increments[el.dataset.lift] = num(el.value); Store.save(); break;
       case 'bar': cfg.barWeight = num(el.value); Store.save(); break;
       case 'round': cfg.rounding = num(el.value) || 2.5; Store.save(); break;
+      case 'plate': {
+        const p = parseFloat(el.dataset.plate);
+        const arr = cfg.plates || (cfg.plates = []);
+        const ix = arr.indexOf(p);
+        if (el.checked && ix === -1) arr.push(p);
+        if (!el.checked && ix !== -1) arr.splice(ix, 1);
+        arr.sort(function (a, b) { return b - a; });
+        Store.save(); render();
+        break;
+      }
       case 'a-name': if (list && list[idx]) { list[idx].name = el.value; Store.save(); } break;
       case 'a-sets': if (list && list[idx]) { list[idx].sets = Math.max(1, parseInt(el.value, 10) || 1); Store.save(); } break;
       case 'a-reps': if (list && list[idx]) { list[idx].reps = el.value; Store.save(); } break;
+      case 'a-rpe': if (list && list[idx]) { list[idx].rpe = el.value.trim() === '' ? null : el.value.trim(); Store.save(); } break;
       case 'a-pct': if (list && list[idx]) {
           const v = el.value === '' ? null : num(el.value);
           list[idx].pct = v == null ? null : v / 100; Store.save(); } break;
@@ -574,7 +904,7 @@
     if (!cfg.assistance[App.editLift][App.editWeek]) cfg.assistance[App.editLift][App.editWeek] = [];
     return cfg.assistance[App.editLift][App.editWeek];
   }
-  function assistAdd() { getAssistList().push({ name: 'New exercise', sets: 3, reps: '10' }); Store.save(); render(); }
+  function assistAdd() { getAssistList().push({ name: 'New exercise', sets: 3, reps: '10', rpe: 8 }); Store.save(); render(); }
   function assistDel(i) { const l = getAssistList(); l.splice(i, 1); Store.save(); render(); }
   function assistMove(i, dir) {
     const l = getAssistList(); const j = i + dir;

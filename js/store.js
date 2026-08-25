@@ -13,12 +13,18 @@
       rounding: 2.5,
       barWeight: 20,
       liftOrder: ['squat', 'bench', 'deadlift', 'ohp'],
+      plates: [20, 15, 10, 5, 2.5, 1.25], // available per side (user's gym: max 20s)
       assistance: PROGRAM.defaultAssistance(),
+      // bump when defaultAssistance() layout changes; mergeDefaults swaps old
+      // saved assistance for the new defaults (TMs/history/completed untouched)
+      assistanceVersion: 2,
     };
   }
 
   function defaultState() {
-    return { config: defaultConfig(), history: [], completed: {} };
+    // assistLog: last weight used per assistance exercise name (lowercased),
+    // e.g. { 'leg curl': { weight: 45, date: ISO } } — drives "last time" hints.
+    return { config: defaultConfig(), history: [], completed: {}, assistLog: {} };
   }
 
   let state = defaultState();
@@ -27,22 +33,37 @@
   function mergeDefaults(saved) {
     const base = defaultState();
     if (!saved || typeof saved !== 'object') return base;
-    const cfg = Object.assign({}, base.config, saved.config || {});
-    cfg.trainingMaxes = Object.assign({}, base.config.trainingMaxes, (saved.config || {}).trainingMaxes || {});
-    cfg.increments = Object.assign({}, base.config.increments, (saved.config || {}).increments || {});
-    cfg.liftOrder = ((saved.config || {}).liftOrder) || base.config.liftOrder;
-    cfg.assistance = ((saved.config || {}).assistance) || base.config.assistance;
+    const savedCfg = saved.config || {};
+    const cfg = Object.assign({}, base.config, savedCfg);
+    cfg.trainingMaxes = Object.assign({}, base.config.trainingMaxes, savedCfg.trainingMaxes || {});
+    cfg.increments = Object.assign({}, base.config.increments, savedCfg.increments || {});
+    cfg.liftOrder = savedCfg.liftOrder || base.config.liftOrder;
+    cfg.plates = Array.isArray(savedCfg.plates) ? savedCfg.plates : base.config.plates;
+    // one-time assistance layout upgrade (e.g. v2 upper/lower split): replace
+    // saved assistance with the new defaults; TMs, history, completed stay as-is
+    if ((savedCfg.assistanceVersion || 1) < base.config.assistanceVersion) {
+      cfg.assistance = base.config.assistance;
+      cfg.assistanceVersion = base.config.assistanceVersion;
+    } else {
+      cfg.assistance = savedCfg.assistance || base.config.assistance;
+    }
     return {
       config: cfg,
       history: Array.isArray(saved.history) ? saved.history : [],
       completed: saved.completed && typeof saved.completed === 'object' ? saved.completed : {},
+      assistLog: saved.assistLog && typeof saved.assistLog === 'object' ? saved.assistLog : {},
     };
   }
 
   function load() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) state = mergeDefaults(JSON.parse(raw));
+      if (raw) {
+        const saved = JSON.parse(raw);
+        state = mergeDefaults(saved);
+        // persist a migration right away so it only runs once
+        if (((saved.config || {}).assistanceVersion || 1) < state.config.assistanceVersion) save();
+      }
     } catch (e) { /* corrupt or unavailable — keep defaults */ }
     return state;
   }
@@ -121,11 +142,33 @@
 
   function resetAll() { state = defaultState(); save(); }
 
+  // ---- assistance weight log ("last time" hints) ----
+  function assistKey(name) { return String(name || '').trim().toLowerCase(); }
+  function logAssistWeight(name, weight) {
+    const k = assistKey(name);
+    if (!k || !(weight > 0)) return;
+    state.assistLog[k] = { weight: weight, date: new Date().toISOString() };
+    save();
+  }
+  function lastAssistWeight(name) { return state.assistLog[assistKey(name)] || null; }
+
+  // ---- backup (export / import the full state) ----
+  function exportJSON() { return JSON.stringify(state); }
+  function importJSON(raw) {
+    const parsed = JSON.parse(raw); // throws on bad JSON — caller catches
+    if (!parsed || typeof parsed !== 'object' || !parsed.config) throw new Error('not a backup');
+    state = mergeDefaults(parsed);
+    save();
+    return state;
+  }
+
   window.Store = {
     load: load, save: save, getState: getState, getConfig: getConfig,
     sessionsForCycle: sessionsForCycle, nextSession: nextSession, buildSession: buildSession,
     completeSession: completeSession, startNextCycle: startNextCycle,
     resetCycleProgress: resetCycleProgress, bestE1RM: bestE1RM, resetAll: resetAll,
     defaultConfig: defaultConfig,
+    logAssistWeight: logAssistWeight, lastAssistWeight: lastAssistWeight,
+    exportJSON: exportJSON, importJSON: importJSON,
   };
 })();
